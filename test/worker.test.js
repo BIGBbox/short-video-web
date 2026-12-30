@@ -77,6 +77,38 @@ test('relay proxies Bilibili metadata APIs while video CDN streams directly from
   assert.deepEqual(direct,['cdn.bilivideo.com/a.mp4']);
 });
 
+test('resolves Bilibili short links directly from Cloudflare and uses relay only for metadata APIs',async t=>{
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    const target=new URL(url);
+    calls.push(target.hostname+target.pathname+(target.searchParams.get('url')?('->'+new URL(target.searchParams.get('url')).pathname):''));
+    if(target.hostname==='b23.tv'){
+      assert.equal(options.headers['X-Relay-Token'],undefined);
+      return new Response(null,{status:302,headers:{location:'https://www.bilibili.com/video/BV1qo2LzGE4X'}});
+    }
+    if(target.hostname==='relay.example.org'){
+      const real=new URL(target.searchParams.get('url'));
+      if(real.pathname==='/x/web-interface/view')
+        return Response.json({code:0,data:{bvid:'BV1qo2LzGE4X',title:'T',owner:{name:'A'},cid:1}});
+      if(real.pathname==='/x/player/playurl')
+        return Response.json({code:0,data:{quality:64,durl:[{url:'https://cdn.bilivideo.com/a.mp4'}]}});
+      throw Error('unexpected relay target '+real.href);
+    }
+    assert.equal(target.hostname,'cdn.bilivideo.com');
+    return mp4(0);
+  });
+  const env={...granted,BILI_RELAY:'https://relay.example.org/',BILI_RELAY_TOKEN:'relay-secret-0123456789'};
+  const r=await post('https://b23.tv/BV1qo2LzGE4X',0,{},env);
+  assert.equal(r.status,200);
+  assert.equal(await r.text(),'0123456789');
+  assert.deepEqual(calls,[
+    'b23.tv/BV1qo2LzGE4X',
+    'relay.example.org/->/x/web-interface/view',
+    'relay.example.org/->/x/player/playurl',
+    'cdn.bilivideo.com/a.mp4'
+  ]);
+});
+
 test('falls back to the relay for Bilibili media when direct CDN access is blocked',async t=>{
   let relayed=false, directHits=0;
   t.mock.method(globalThis,'fetch',async (url,options)=>{

@@ -35,32 +35,51 @@ npm run deploy     # 首次前先执行 npx wrangler login
 
 B站 WAF 会对 Cloudflare 等机房出口的元数据接口（`api.bilibili.com`、`www.bilibili.com` 等）统一返回 HTTP 412，因此 Worker 直连只能解析抖音和快手，B站会提示“B站分享接口限制了本次访问”。
 
-但实测视频 CDN（`*.bilivideo.com`）可以从 Cloudflare 出口直接访问，所以转发只承接很小的 JSON 接口请求（作品信息、播放地址、短链），视频流仍由 Worker 直连 CDN；只有直连被拦截（403/412/429/451）时才会自动回退经转发。每次解析的转发流量只有几 KB，普通免费云函数额度即可长期承担。
+但实测视频 CDN（`*.bilivideo.com`）和短链（`b23.tv`）可以从 Cloudflare 出口直接访问，所以转发只承接很小的 JSON 接口请求（作品信息、播放地址），视频流仍由 Worker 直连 CDN；只有直连被拦截（403/412/429/451）时才会自动回退经转发。每次解析的转发流量只有几 KB，普通免费云函数额度即可长期承担。
 
-转发程序 `relay/relay.mjs` 可以跑在本机、云服务器或云函数的出口上，只要它能正常访问 B站接口：
+转发程序可以跑在本机、云服务器或云函数的出口上，只要它能正常访问 B站接口。仓库内置两种形态：
 
-1. 生成一个至少 16 位的随机令牌，例如 `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`。
-2. 在本机启动转发服务（默认只监听 `127.0.0.1:8899`，可用 `PORT` / `HOST` 环境变量修改）：
+### 方式 A：腾讯云开发 CloudBase 云函数（推荐，用免费体验版即可）
 
-   ```powershell
-   $env:RELAY_TOKEN="<你的令牌>"; node relay/relay.mjs
+`relay/cloudbase/functions/bili-relay` 是一个零依赖云函数，经 CloudBase HTTP 网关暴露为 HTTPS 接口。
+
+1. 在腾讯云开发控制台创建环境（需国内地域，如上海），记下环境 ID。
+2. 复制配置并填写环境 ID 与至少 16 位随机令牌（`node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`）：
+
+   ```bash
+   cd relay/cloudbase
+   cp cloudbaserc.example.json cloudbaserc.json   # 填入 envId 与 RELAY_TOKEN
    ```
 
-3. 用任意方式把它暴露为 HTTPS 地址，例如 Cloudflare Tunnel：
+   该体验环境要求函数内存取 `1024` MB 及以上，示例已按 `1024` 配置。
 
-   ```powershell
-   cloudflared tunnel --url http://127.0.0.1:8899
+3. 登录并部署函数、创建访问路径：
+
+   ```bash
+   npx -p @cloudbase/cli tcb login
+   npx -p @cloudbase/cli tcb function deploy bili-relay --force --yes
+   npx -p @cloudbase/cli tcb gateway route add -e <envId> --path /bili-relay --target 'function:bili-relay:$LATEST'
    ```
 
-   临时隧道会给一个 `https://xxxx.trycloudflare.com` 地址（每次重启会变）；也可以用命名隧道绑定自己的域名保持地址稳定。任何带 HTTPS 的反向代理或公网服务器同理。
-4. 配置 Worker 并重新部署：
-   - `wrangler.jsonc` 中把 `vars.BILI_RELAY` 改为转发地址（如 `https://bili-relay.example.com/`）；
-   - `npx wrangler secret put BILI_RELAY_TOKEN` 写入同一个令牌；
-   - `npm run deploy`。
+   路由默认绑定环境默认域名（形如 `https://<envId>-<uin>.ap-shanghai.app.tcloudbase.com`），匿名访问默认开启。
 
-配置后 B站的作品信息、播放地址和短链解析走该转发；视频流默认由 Cloudflare 直连 CDN，不占转发带宽，直连被拦时才回退到转发（此时下载速度受转发节点带宽限制）。不配置 `BILI_RELAY` 时 Worker 直连 B站，行为与之前一致（线上会遇到 412）。
+4. 把 `https://<域名>/bili-relay` 与同一个 `RELAY_TOKEN` 写入 Worker 的加密变量并部署：
 
-转发服务自身只接受带正确 `X-Relay-Token` 的 GET/HEAD 请求，且目标域名只能是 B站 API、短链和视频 CDN 域名，不转发 `Set-Cookie`。GitHub Pages / Actions 不能充当实时转发（静态托管、无入站 HTTP 服务）。
+   ```bash
+   npx wrangler secret put BILI_RELAY          # 粘贴网关地址（如 https://xxx.ap-shanghai.app.tcloudbase.com/bili-relay）
+   npx wrangler secret put BILI_RELAY_TOKEN    # 粘贴同一个 RELAY_TOKEN
+   npm run deploy
+   ```
+
+### 方式 B：本机/云服务器运行 `relay/relay.mjs`
+
+1. 启动转发服务（默认监听 `127.0.0.1:8899`，可用 `PORT` / `HOST` 修改）：`$env:RELAY_TOKEN="<令牌>"; node relay/relay.mjs`
+2. 暴露为 HTTPS（如 `cloudflared tunnel --url http://127.0.0.1:8899`，或自己的域名/反代）。
+3. 同方式 A 第 4 步，把地址与令牌写入 `BILI_RELAY` / `BILI_RELAY_TOKEN` 两个 secret 后 `npm run deploy`。
+
+配置后 B站的作品信息与播放地址走该转发；短链和视频流由 Cloudflare 直连（不占转发带宽），只有直连被拦才回退到转发。不配置 `BILI_RELAY` 时 Worker 直连 B站，行为与之前一致（线上会遇到 412）。
+
+转发端点只接受带正确 `X-Relay-Token` 的 GET/HEAD 请求，且目标域名只能是 B站 API、短链和视频 CDN 域名，不转发 `Set-Cookie`。GitHub Pages / Actions 不能充当实时转发（静态托管、无入站 HTTP 服务）。
 
 ## 限制
 

@@ -1,0 +1,16 @@
+{
+  "envId": "<你的 CloudBase 环境 ID>",
+  "functions": [
+    {
+      "name": "bili-relay",
+      "runtime": "Nodejs20.19",
+      "handler": "index.main",
+      "timeout": 20,
+      "memorySize": 1024,
+      "installDependency": false,
+      "envVariables": {
+        "RELAY_TOKEN": "<至少 16 位随机令牌，复制为 cloudbaserc.json 并填写>"
+      }
+    }
+  ]
+}

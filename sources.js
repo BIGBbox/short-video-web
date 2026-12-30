@@ -80,8 +80,10 @@ async function fetchUpstream(value, site, kind, signal, range, relay) {
 export async function upstream(value, site, kind, signal, range, env) {
   const relay = relayFor(site, env);
   if (!relay) return fetchUpstream(value, site, kind, signal, range, null);
-  if (kind !== 'media') return fetchUpstream(value, site, kind, signal, range, relay);
-  // 视频 CDN 的 Cloudflare 出口未被风控，直连更快且不占转发带宽；被拦截时再回退到转发。
+  // 视频 CDN 与短链（b23.tv 等）可从 Cloudflare 直连，直连更快且不占转发带宽；被拦截时再回退到转发。
+  // B 站元数据接口（api.bilibili.com）会被 412 风控，直接走转发。
+  const directFirst = kind === 'media' || isShort(safeURL(value, site, kind, sites[site].referer).href);
+  if (!directFirst) return fetchUpstream(value, site, kind, signal, range, relay);
   try {
     return await fetchUpstream(value, site, kind, signal, range, null);
   } catch (error) {
