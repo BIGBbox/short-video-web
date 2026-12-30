@@ -219,16 +219,32 @@ cancel.onclick = () => {
 source.oninput = refreshLink;
 byId('clear').onclick = () => { source.value = ''; refreshLink(); source.focus(); };
 byId('paste').onclick = async () => {
+  if (state !== 'idle') return;
+  let text = null;
   try {
-    const text = await navigator.clipboard.readText();
-    if (state !== 'idle') return;
-    if (!text.trim()) return notice('剪贴板为空，请先复制视频链接。');
-    source.value = text.slice(0,4096);
-    refreshLink();
-  } catch {
-    notice('无法读取剪贴板，请在输入框手动粘贴。');
+    if (navigator.clipboard?.readText) text = await navigator.clipboard.readText();
+  } catch {}
+  if (text === null) {
+    // 部分手机浏览器不支持或拒绝自动读取剪贴板：尝试旧式粘贴，失败则引导使用系统粘贴
+    const before = source.value;
+    source.select();
+    let ok = false;
+    try { ok = document.execCommand('paste'); } catch {}
+    if (!ok) {
+      source.value = before;
+      notice('当前浏览器限制了自动读取剪贴板，请长按输入框选择「粘贴」。');
+      return;
+    }
+    text = source.value;
+  } else if (!text.trim()) {
+    notice('剪贴板为空，请先复制视频链接。');
+    return;
   }
-  source.focus();
+  if (state !== 'idle') return;
+  source.value = text.slice(0,4096);
+  refreshLink();
+  // 手机等触屏设备粘贴后不再聚焦输入框，避免弹出键盘和系统“粘贴”浮层；桌面端保留聚焦方便直接回车
+  if (matchMedia('(pointer: fine)').matches) source.focus();
 };
 form.onchange = event => {
   if (event.target.name === 'quality') localStorage.setItem('video-quality',quality.value);
