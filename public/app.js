@@ -1,0 +1,274 @@
+import {parseShare, fileName, validatePart} from './share.js';
+import {openCache} from './cache.js';
+
+const byId = id => document.getElementById(id);
+const form = byId('form');
+const source = byId('source');
+const quality = form.elements.quality;
+const pause = byId('pause');
+const cancel = byId('cancel');
+const progress = byId('progress');
+const submit = byId('submit');
+const bytes = n => n < 1048576 ? `${(n/1024).toFixed(1)} KB` : `${(n/1048576).toFixed(1)} MB`;
+const date = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+let cache;
+let task;
+let controller;
+let state = 'idle';
+
+function notice(message = '', success = false) {
+  const el = byId('notice');
+  el.textContent = message;
+  el.classList.toggle('success', success);
+  el.hidden = !message;
+}
+
+function refreshLink() {
+  const site = parseShare(source.value)?.site;
+  for (const el of document.querySelectorAll('[data-site]')) el.classList.toggle('matched',el.dataset.site === site);
+  byId('clear').hidden = !source.value;
+  byId('hint').textContent = site === '快手' ? '快手使用分享页画质' : site === 'B站' ? 'B站使用免登录画质' : '以平台提供的画质为准';
+  source.removeAttribute('aria-invalid');
+  notice();
+}
+
+function render(next) {
+  state = next;
+  const busy = next !== 'idle';
+  const resolving = next === 'resolving';
+  byId('controls').disabled = busy;
+  byId('transfer').hidden = !busy;
+  submit.hidden = busy;
+  byId('clear-log').disabled = busy;
+  for (const button of byId('history').querySelectorAll('button')) button.disabled = busy;
+  if (!busy) return;
+  cancel.disabled = next === 'saving';
+  pause.disabled = resolving || next === 'saving';
+  pause.textContent = next === 'paused' ? '继续' : '暂停';
+  byId('video-title').textContent = task.title || `正在解析${task.site}链接…`;
+  byId('speed').textContent = {resolving:'连接中',paused:'已暂停',saving:'正在保存'}[next] || '';
+  updateProgress(task.bytes);
+}
+
+function updateProgress(received, speed) {
+  if (task.size) {
+    progress.value = received/task.size * 100;
+    byId('percent').textContent = `${Math.floor(progress.value)}%`;
+    byId('detail').textContent = `${task.quality} · ${bytes(received)} / ${bytes(task.size)}`;
+    if (speed) byId('speed').textContent = bytes(speed) + '/s';
+  } else {
+    progress.removeAttribute('value');
+    byId('percent').textContent = '';
+    byId('detail').textContent = '正在读取公开作品信息';
+  }
+}
+
+function selectTask(item) {
+  source.value = item.url;
+  quality.value = item.preference;
+  refreshLink();
+}
+
+async function history() {
+  const items = await cache.history();
+  const list = byId('history');
+  list.replaceChildren();
+  list.hidden = byId('clear-log').hidden = !items.length;
+  byId('empty').hidden = !!items.length;
+  for (const item of items) {
+    const li = document.createElement('li');
+    const logo = document.querySelector(`[data-site="${item.site}"] svg`).cloneNode(true);
+    const meta = document.createElement('div');
+    meta.className = 'metadata';
+    const title = document.createElement('strong');
+    title.textContent = title.title = item.title;
+    const detail = document.createElement('p');
+    detail.textContent = `${item.author} · ${item.quality} · ${bytes(item.size)} · ${date.format(item.updated)}`;
+    meta.append(title,detail);
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'icon';
+    again.title = '重新下载';
+    again.setAttribute('aria-label', `重新下载：${item.title}`);
+    again.append(submit.querySelector('svg').cloneNode(true));
+    again.onclick = () => {
+      selectTask(item);
+      form.scrollIntoView({block:'nearest'});
+      form.requestSubmit();
+    };
+    li.append(logo, meta, again);
+    list.append(li);
+  }
+}
+
+async function receive() {
+  const signal = controller.signal;
+  const response = await fetch('/api/download', {
+    method:'POST', headers:{'Content-Type':'application/json'}, signal,
+    body:JSON.stringify({text:task.url, quality:task.preference, offset:task.bytes})
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(()=>null);
+    throw new Error(body?.error || `下载服务暂不可用（${response.status}）。`);
+  }
+  const info = JSON.parse(decodeURIComponent(response.headers.get('X-Video')));
+  validatePart(task,info);
+  Object.assign(task,info);
+  render('receiving');
+  const reader = response.body.getReader();
+  let chunks = [], received = task.bytes, sampleBytes = received, sampleTime = performance.now();
+  try {
+    while (!signal.aborted) {
+      const {value,done} = await reader.read();
+      if (done) break;
+      received += value.length;
+      chunks.push(value);
+      if (received - task.bytes >= 2 * 1024 * 1024) {
+        await cache.append(task,new Blob(chunks));
+        chunks = [];
+      }
+      const now = performance.now();
+      if (now - sampleTime > 250) {
+        updateProgress(received,(received-sampleBytes)*1000/(now-sampleTime));
+        sampleBytes = received;
+        sampleTime = now;
+      }
+    }
+  } finally {
+    if (chunks.length && signal.reason !== 'cancel' && received-task.bytes < 2 * 1024 * 1024) await cache.append(task,new Blob(chunks));
+  }
+  if (received !== task.size && !signal.aborted) throw new Error('网络中断，已保留下载进度。');
+}
+
+async function save() {
+  render('saving');
+  const blob = await cache.video();
+  const anchor = document.createElement('a');
+  anchor.href = URL.createObjectURL(blob);
+  anchor.download = fileName(task);
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(()=>URL.revokeObjectURL(anchor.href),60000);
+  await cache.finish();
+  task = null;
+  source.value = '';
+  refreshLink();
+  render('idle');
+  notice('视频已交给浏览器保存，请查看浏览器的下载记录。',true);
+  await history();
+}
+
+async function discard() {
+  await cache.discard();
+  task = null;
+  render('idle');
+  notice('已取消下载并清除缓存。',true);
+}
+
+async function download() {
+  notice();
+  controller = new AbortController();
+  render('resolving');
+  let message = '';
+  try {
+    if (!task.size || task.bytes !== task.size) await receive();
+    if (!controller.signal.aborted) return await save();
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      controller.abort();
+      message = error.name === 'QuotaExceededError' ? '浏览器存储空间不足，请清理空间后继续。' :
+        error instanceof TypeError ? '连接中断，请检查网络后重试。' : error.message;
+    }
+  }
+  if (controller.signal.reason === 'cancel') return discard();
+  if (task?.bytes || controller.signal.reason === 'pause') {
+    render('paused');
+  } else {
+    task = null;
+    render('idle');
+  }
+  notice(message);
+}
+
+form.onsubmit = event => {
+  event.preventDefault();
+  if (state !== 'idle' || !cache) return;
+  const ref = parseShare(source.value);
+  if (!ref) {
+    source.setAttribute('aria-invalid','true');
+    source.focus();
+    return notice('请粘贴有效的抖音、B站或快手视频分享链接。');
+  }
+  task = {...ref,bytes:0,preference:quality.value};
+  source.value = ref.url;
+  refreshLink();
+  download();
+};
+
+pause.onclick = () => {
+  if (state === 'paused') return download();
+  pause.disabled = cancel.disabled = true;
+  controller.abort('pause');
+};
+cancel.onclick = () => {
+  pause.disabled = cancel.disabled = true;
+  if (state === 'paused') return discard();
+  controller.abort('cancel');
+};
+source.oninput = refreshLink;
+byId('clear').onclick = () => { source.value = ''; refreshLink(); source.focus(); };
+byId('paste').onclick = async () => {
+  try {
+    const text = await navigator.clipboard.readText();
+    if (state !== 'idle') return;
+    if (!text.trim()) return notice('剪贴板为空，请先复制视频链接。');
+    source.value = text.slice(0,4096);
+    refreshLink();
+  } catch {
+    notice('无法读取剪贴板，请在输入框手动粘贴。');
+  }
+  source.focus();
+};
+form.onchange = event => {
+  if (event.target.name === 'quality') localStorage.setItem('video-quality',quality.value);
+};
+byId('guide').onclick = () => byId('help-dialog').showModal();
+byId('close-help').onclick = () => byId('help-dialog').close();
+byId('clear-log').onclick = () => {
+  byId('clear-dialog').returnValue = '';
+  byId('clear-dialog').showModal();
+};
+byId('clear-dialog').onclose = async event => {
+  if (event.target.returnValue === 'confirm') {
+    await cache.clearHistory();
+    await history();
+  }
+};
+
+async function init() {
+  const preference = localStorage.getItem('video-quality');
+  if (['720p','1080p','original'].includes(preference)) quality.value = preference;
+  if (!navigator.locks) throw new Error('需要安全的浏览环境');
+  const hold = async () => {
+    notice();
+    byId('controls').disabled = false;
+    cache = await openCache();
+    task = await cache.pending();
+    await history();
+    if (task) {
+      selectTask(task);
+      render('paused');
+    }
+    submit.disabled = false;
+    await new Promise(resolve=>window.addEventListener('pagehide',resolve,{once:true}));
+  };
+  byId('controls').disabled = true;
+  await navigator.locks.request('short-video-cache',{ifAvailable:true},async lock=>{
+    if (lock) return hold();
+    notice('下载器已在其他标签页打开，关闭该页面后将自动启用。');
+    await navigator.locks.request('short-video-cache',hold);
+  });
+}
+window.addEventListener('pageshow',event=>{ if (event.persisted) location.reload(); });
+init().catch(()=>notice('浏览器无法使用本地缓存，请允许此网站存储数据后刷新。'));

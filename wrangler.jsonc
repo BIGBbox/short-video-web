@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "short-video-web",
+  "main": "worker.js",
+  "compatibility_date": "2026-04-15",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {"BILI_RELAY": ""},
+  "assets": {
+    "directory": "./public",
+    "run_worker_first": ["/api/*"]
+  },
+  "ratelimits": [
+    {"name": "DOWNLOAD_LIMIT", "namespace_id": "7865831", "simple": {"limit": 12, "period": 60}}
+  ]
+}
