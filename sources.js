@@ -8,7 +8,7 @@ export class DownloadError extends Error {
 }
 
 const sites = {
-  '抖音': {referer:'https://www.iesdouyin.com/', pages:['douyin.com','iesdouyin.com'], media:['douyinvod.com','zjcdn.com','douyinpic.com','bytecdn.cn','bytevcloud.com','douyin.com']},
+  '抖音': {referer:'https://www.iesdouyin.com/', pages:['douyin.com','iesdouyin.com'], media:['douyinvod.com','zjcdn.com','douyinpic.com','bytecdn.cn','bytevcloud.com','douyin.com','ctydoh.cn']},
   '快手': {referer:'https://v.kuaishou.com/', pages:['kuaishou.com','chenzhongtech.com','gifshow.com'], media:['kwimgs.com','ksapisrv.com','kwaicdn.com','gifshow.com','ksyuncdn.com','yximgs.com']},
   'B站': {referer:'https://www.bilibili.com/', pages:['b23.tv','bili2233.cn','bilibili.com'], media:['bilivideo.com','bilivideo.cn','bilivideo.net','edge.mountaintoys.cn']}
 };
@@ -154,7 +154,13 @@ async function douyin(id, quality, signal, env) {
     url.searchParams.set('ratio', quality === 'original' ? 'default' : quality);
     label = quality === 'original' ? '原画优先' : quality.toUpperCase() + ' 优先';
   }
-  return {id,title:item.desc, author:item.author?.nickname, quality:label, url:url.href};
+  let fallbackUrl;
+  // playwm 是带水印流；同参数的 play 为无水印流（桌面版 v1.3.0 的做法），失败时回退到原流。
+  if (url.pathname.includes('playwm')) {
+    fallbackUrl = url.href;
+    url.pathname = url.pathname.replace('playwm', 'play');
+  }
+  return {id,title:item.desc, author:item.author?.nickname, quality:label, url:url.href, fallbackUrl};
 }
 
 async function kuaishou(id, signal, env) {

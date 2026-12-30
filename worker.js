@@ -56,8 +56,13 @@ export default {
       const controller = new AbortController();
       const deadline = setTimeout(()=>controller.abort(),15000);
       let stream;
-      try { stream = await upstream(video.url,ref.site,'media',controller.signal,`bytes=${offset}-`,env); }
-      finally { clearTimeout(deadline); }
+      try {
+        try { stream = await upstream(video.url,ref.site,'media',controller.signal,`bytes=${offset}-`,env); }
+        catch (error) {
+          if (!video.fallbackUrl || controller.signal.aborted) throw error;
+          stream = await upstream(video.fallbackUrl,ref.site,'media',controller.signal,`bytes=${offset}-`,env);
+        }
+      } finally { clearTimeout(deadline); }
       try {
         const info = describe(stream,video,ref.site,offset,limitMB);
         return new Response(stream.body,{headers:{...noCache,

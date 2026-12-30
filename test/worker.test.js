@@ -152,14 +152,14 @@ test('ignores invalid BILI_RELAY settings and falls back to direct requests',asy
   assert.equal(hosts[0],'api.bilibili.com');
 });
 
-test('resolves a Douyin short link and JSON with quoted braces, keeping the public stream path',async t=>{
+test('resolves a Douyin short link and switches to the watermark-free play stream',async t=>{
   t.mock.method(globalThis,'fetch',async url=>{
     const u=new URL(url);
     if(u.hostname==='v.douyin.com')return redirect(`https://www.iesdouyin.com/share/video/${dyID}/`);
     if(u.hostname==='www.iesdouyin.com')return dyPage({desc:'标题 } { "',author:{nickname:'作者'},video:{play_addr:{url_list:['https://aweme.snssdk.com/aweme/v1/playwm/?video_id=ab']}}});
     if(u.hostname==='aweme.snssdk.com'){
-      assert.equal(u.pathname,'/aweme/v1/playwm/');
-      return redirect('https://v3-dy-o.zjcdn.com/example.mp4');
+      assert.equal(u.pathname,'/aweme/v1/play/');
+      return redirect('https://abc.ctydoh.cn/example.mp4');
     }
     return mp4();
   });
@@ -167,6 +167,24 @@ test('resolves a Douyin short link and JSON with quoted braces, keeping the publ
   assert.equal(r.status,200);
   assert.equal(info(r).id,dyID);
   assert.equal(info(r).title,'标题 } { "');
+});
+
+test('falls back to the watermarked Douyin stream when the watermark-free play URL is unavailable',async t=>{
+  const seen=[];
+  t.mock.method(globalThis,'fetch',async url=>{
+    const u=new URL(url);
+    if(u.hostname==='www.iesdouyin.com')return dyPage({video:{play_addr:{url_list:['https://aweme.snssdk.com/aweme/v1/playwm/?video_id=ab&ratio=720p']}}});
+    if(u.hostname==='aweme.snssdk.com'){
+      seen.push(u.pathname);
+      if(u.pathname==='/aweme/v1/play/')return new Response('blocked',{status:412});
+      return redirect('https://v3-dy-o.zjcdn.com/fallback.mp4');
+    }
+    return mp4(0);
+  });
+  const r=await post(dyID);
+  assert.equal(r.status,200);
+  assert.equal(await r.text(),'0123456789');
+  assert.deepEqual(seen,['/aweme/v1/play/','/aweme/v1/playwm/']);
 });
 
 test('Kuaishou nested share data selects video, not a cover',async t=>{
