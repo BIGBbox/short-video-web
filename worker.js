@@ -1,14 +1,20 @@
 import {parseShare, fileName} from './public/share.js';
 import {DownloadError, readText, resolve, upstream} from './sources.js';
 
-const maxSize = 512 * 1024 * 1024;
+const defaultMaxFileMB = 512;
+const maxAllowedFileMB = 4096;
 const noCache = {'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff'};
+
+function maxFileMB(env) {
+  const value = Number(env?.MAX_FILE_MB);
+  return Number.isInteger(value) && value >= 1 && value <= maxAllowedFileMB ? value : defaultMaxFileMB;
+}
 
 function failure(message, status) {
   return Response.json({error:message}, {status, headers:noCache});
 }
 
-function describe(response, video, site, offset) {
+function describe(response, video, site, offset, limitMB) {
   const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   if (!['video/mp4','application/octet-stream','video/x-m4v'].includes(type)) throw new DownloadError('未获取到 MP4 视频，平台可能要求验证。');
   const range = response.headers.get('content-range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
@@ -17,7 +23,7 @@ function describe(response, video, site, offset) {
   }
   const size = Number(range?.[3] ?? response.headers.get('content-length'));
   if (!Number.isSafeInteger(size) || size <= offset || range && Number(range[2]) !== size-1) throw new DownloadError('平台未返回完整视频，请稍后重试。',502);
-  if (size > maxSize) throw new DownloadError('单次最多下载 512 MB，请选择较低画质。',413);
+  if (size > limitMB * 1024 * 1024) throw new DownloadError(`单次最多下载 ${limitMB} MB，请选择较低画质。`,413);
   const text = (s,n) => Array.from(String(s).toWellFormed().trim()).slice(0,n).join('');
   const etag = response.headers.get('etag');
   const version = [site,video.id,video.cid,video.quality,size,etag?.startsWith('W/') ? '' : etag].join(':');
@@ -28,6 +34,10 @@ function describe(response, video, site, offset) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/api/config') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') return failure('请求方法不支持。',405);
+      return Response.json({maxFileMB:maxFileMB(env)}, {headers:noCache});
+    }
     if (url.pathname !== '/api/download') return failure('找不到该地址。',404);
     if (request.method !== 'POST') return failure('请从下载页面提交链接。',405);
     const origin = request.headers.get('origin');
@@ -40,7 +50,8 @@ export default {
       const ref = parseShare(input?.text);
       if (!ref) return failure('请粘贴抖音、B站或快手的视频分享链接。',400);
       const {quality = '720p', offset = 0} = input;
-      if (!['720p','1080p','original'].includes(quality) || !Number.isSafeInteger(offset) || offset < 0 || offset >= maxSize) return failure('画质或下载位置无效。',400);
+      const limitMB = maxFileMB(env);
+      if (!['720p','1080p','original'].includes(quality) || !Number.isSafeInteger(offset) || offset < 0 || offset >= limitMB * 1024 * 1024) return failure('画质或下载位置无效。',400);
       const video = await resolve(ref,quality,AbortSignal.timeout(19000),env);
       const controller = new AbortController();
       const deadline = setTimeout(()=>controller.abort(),15000);
@@ -48,7 +59,7 @@ export default {
       try { stream = await upstream(video.url,ref.site,'media',controller.signal,`bytes=${offset}-`,env); }
       finally { clearTimeout(deadline); }
       try {
-        const info = describe(stream,video,ref.site,offset);
+        const info = describe(stream,video,ref.site,offset,limitMB);
         return new Response(stream.body,{headers:{...noCache,
           'Content-Type':'video/mp4', 'X-Video':encodeURIComponent(JSON.stringify(info)),
           'Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(fileName(info)).replace(/'/g,'%27')}`

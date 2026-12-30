@@ -199,3 +199,41 @@ test('does not follow redirects outside the platform or return a mismatched stre
   net.mock.mockImplementation(async url=>new URL(url).hostname==='www.iesdouyin.com'?dyPage({video:{play_addr:{url_list:['https://cdn.douyinvod.com/test']}}}):mp4(0));
   assert.equal((await post(dyID,4)).status,409);
 });
+
+test('exposes configured MAX_FILE_MB via /api/config with a 512 MB default', async () => {
+  const config = async env => (await worker.fetch(new Request('https://example.org/api/config'), env)).json();
+  assert.deepEqual(await config(granted), {maxFileMB: 512});
+  assert.deepEqual(await config({...granted, MAX_FILE_MB: '2048'}), {maxFileMB: 2048});
+  for (const bad of ['0', '-5', 'abc', '1.5', '99999', '']) assert.deepEqual(await config({...granted, MAX_FILE_MB: bad}), {maxFileMB: 512}, bad);
+  const post = await worker.fetch(new Request('https://example.org/api/config', {method: 'POST'}), granted);
+  assert.equal(post.status, 405);
+});
+
+test('enforces MAX_FILE_MB on download size and reports the configured limit', async t => {
+  const total = 600 * 1024 * 1024;
+  t.mock.method(globalThis, 'fetch', async url => {
+    const u = new URL(url);
+    if (u.pathname === '/x/web-interface/view') return Response.json({code:0,data:{bvid:'BV1qo2LzGE4X',title:'T',owner:{name:'A'},cid:1}});
+    if (u.pathname === '/x/player/playurl') return Response.json({code:0,data:{quality:64,durl:[{url:'https://cdn.bilivideo.com/a.mp4'}]}});
+    return new Response('0123456789', {status: 206, headers: {
+      'Content-Type': 'video/mp4', 'Content-Range': `bytes 0-${total - 1}/${total}`, 'Content-Length': '10'
+    }});
+  });
+  const tooBig = await post('BV1qo2LzGE4X');
+  assert.equal(tooBig.status, 413);
+  assert.match((await tooBig.json()).error, /512 MB/);
+
+  const raised = await post('BV1qo2LzGE4X', 0, {}, {...granted, MAX_FILE_MB: '1024'});
+  assert.equal(raised.status, 200);
+  assert.equal(info(raised).size, total);
+  await raised.body.cancel();
+
+  const lowered = await post('BV1qo2LzGE4X', 0, {}, {...granted, MAX_FILE_MB: '300'});
+  assert.equal(lowered.status, 413);
+  assert.match((await lowered.json()).error, /300 MB/);
+});
+
+test('validates resume offset against the configured limit', async t => {
+  const r = await post('BV1qo2LzGE4X', 4 * 1024 * 1024, {}, {...granted, MAX_FILE_MB: '4'});
+  assert.equal(r.status, 400);
+});

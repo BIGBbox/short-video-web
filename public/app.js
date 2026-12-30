@@ -270,5 +270,8 @@ async function init() {
     await navigator.locks.request('short-video-cache',hold);
   });
 }
+fetch('/api/config').then(r=>r.ok?r.json():null).then(cfg=>{
+  if (Number.isInteger(cfg?.maxFileMB)) byId('max-file-mb').textContent = cfg.maxFileMB;
+}).catch(()=>{});
 window.addEventListener('pageshow',event=>{ if (event.persisted) location.reload(); });
 init().catch(()=>notice('浏览器无法使用本地缓存，请允许此网站存储数据后刷新。'));
