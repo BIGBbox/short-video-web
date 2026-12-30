@@ -10,6 +10,7 @@ const cancel = byId('cancel');
 const progress = byId('progress');
 const submit = byId('submit');
 const bytes = n => n < 1048576 ? `${(n/1024).toFixed(1)} KB` : `${(n/1048576).toFixed(1)} MB`;
+const nativeDownloadDevice = matchMedia('(pointer: coarse)').matches;
 const date = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
 let cache;
 let task;
@@ -191,6 +192,30 @@ async function download() {
   notice(message);
 }
 
+// 手机端：交给浏览器原生下载（系统下载列表里只有一个进度条），避免页面进度跑完后又弹出保存界面。
+async function nativeDownload(ref) {
+  submit.disabled = true;
+  notice('正在解析视频信息…');
+  try {
+    const response = await fetch('/api/resolve', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:ref.url, quality:quality.value})});
+    const data = await response.json().catch(()=>null);
+    if (!response.ok || !data?.title) throw new Error(data?.error || `服务暂不可用（${response.status}）。`);
+    const anchor = document.createElement('a');
+    anchor.href = '/api/download?' + new URLSearchParams({text:ref.url, quality:quality.value});
+    anchor.download = '';
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    source.value = '';
+    refreshLink();
+    notice(`已开始下载「${Array.from(data.title).slice(0,24).join('')}」，请在通知栏或下载列表中查看进度。`, true);
+  } catch (error) {
+    notice(error.message || '暂时无法解析该链接，请稍后重试。');
+  } finally {
+    submit.disabled = false;
+  }
+}
+
 form.onsubmit = event => {
   event.preventDefault();
   if (state !== 'idle' || !cache) return;
@@ -200,6 +225,7 @@ form.onsubmit = event => {
     source.focus();
     return notice('请粘贴有效的抖音、B站或快手视频分享链接。');
   }
+  if (nativeDownloadDevice) return nativeDownload(ref);
   task = {...ref,bytes:0,preference:quality.value};
   source.value = ref.url;
   refreshLink();

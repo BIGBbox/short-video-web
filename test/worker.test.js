@@ -255,3 +255,43 @@ test('validates resume offset against the configured limit', async t => {
   const r = await post('BV1qo2LzGE4X', 4 * 1024 * 1024, {}, {...granted, MAX_FILE_MB: '4'});
   assert.equal(r.status, 400);
 });
+
+test('serves native GET downloads for mobile with Content-Length', async t => {
+  const net = t.mock.method(globalThis, 'fetch', async url => {
+    const u = new URL(url);
+    if (u.pathname === '/x/web-interface/view') return Response.json({code:0,data:{bvid:'BV1qo2LzGE4X',title:'T',owner:{name:'A'},cid:1}});
+    if (u.pathname === '/x/player/playurl') return Response.json({code:0,data:{quality:64,durl:[{url:'https://cdn.bilivideo.com/a.mp4'}]}});
+    assert.equal(u.hostname, 'cdn.bilivideo.com');
+    return mp4(0);
+  });
+  const r = await worker.fetch(new Request('https://example.org/api/download?text=BV1qo2LzGE4X&quality=720p', {headers:{'sec-fetch-site':'same-origin'}}), granted);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'video/mp4');
+  assert.equal(r.headers.get('content-length'), '10');
+  assert.match(r.headers.get('content-disposition'), /^attachment;/);
+  assert.equal(info(r).site, 'B站');
+  assert.equal(await r.text(), '0123456789');
+  assert.equal(net.mock.callCount(), 3);
+  const bad = await worker.fetch(new Request('https://example.org/api/download?text=not-a-link'), granted);
+  assert.equal(bad.status, 400);
+  const wrongMethod = await worker.fetch(new Request('https://example.org/api/download', {method:'PUT'}), granted);
+  assert.equal(wrongMethod.status, 405);
+});
+
+test('resolves link metadata for mobile preflight without opening the media stream', async t => {
+  const net = t.mock.method(globalThis, 'fetch', async url => {
+    const u = new URL(url);
+    if (u.pathname === '/x/web-interface/view') return Response.json({code:0,data:{bvid:'BV1qo2LzGE4X',title:'T',owner:{name:'A'},cid:1}});
+    if (u.pathname === '/x/player/playurl') return Response.json({code:0,data:{quality:64,durl:[{url:'https://cdn.bilivideo.com/a.mp4'}]}});
+    throw Error('media must not be opened during resolve: ' + u.href);
+  });
+  const resolveReq = body => new Request('https://example.org/api/resolve', {method:'POST', headers:{'content-type':'application/json','origin':'https://example.org'}, body:JSON.stringify(body)});
+  const r = await worker.fetch(resolveReq({text:'BV1qo2LzGE4X', quality:'720p'}), granted);
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), {site:'B站', title:'T', author:'A', quality:'720P'});
+  assert.equal(net.mock.callCount(), 2);
+  assert.equal((await worker.fetch(resolveReq({text:'nope'}), granted)).status, 400);
+  assert.equal((await worker.fetch(resolveReq({text:'BV1qo2LzGE4X', quality:'4k'}), granted)).status, 400);
+  const cross = await worker.fetch(new Request('https://example.org/api/resolve', {method:'POST', headers:{'content-type':'application/json','origin':'https://other.org'}, body:'{}'}), granted);
+  assert.equal(cross.status, 403);
+});

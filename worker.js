@@ -3,6 +3,7 @@ import {DownloadError, readText, resolve, upstream} from './sources.js';
 
 const defaultMaxFileMB = 512;
 const maxAllowedFileMB = 4096;
+const qualities = ['720p', '1080p', 'original'];
 const noCache = {'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff'};
 
 function maxFileMB(env) {
@@ -12,6 +13,18 @@ function maxFileMB(env) {
 
 function failure(message, status) {
   return Response.json({error:message}, {status, headers:noCache});
+}
+
+function handleError(error) {
+  if (error instanceof DownloadError) return failure(error.message,error.status);
+  if (error instanceof SyntaxError) return failure('请求格式错误。',400);
+  if (['AbortError','TimeoutError'].includes(error.name)) return failure('连接平台超时，请稍后重试。',504);
+  return failure('暂时无法连接视频平台，请稍后重试。',502);
+}
+
+async function allowedRate(env, request) {
+  const ip = request.headers.get('cf-connecting-ip') || 'local';
+  return (await env.DOWNLOAD_LIMIT.limit({key:ip})).success;
 }
 
 function describe(response, video, site, offset, limitMB) {
@@ -38,20 +51,41 @@ export default {
       if (request.method !== 'GET' && request.method !== 'HEAD') return failure('请求方法不支持。',405);
       return Response.json({maxFileMB:maxFileMB(env)}, {headers:noCache});
     }
-    if (url.pathname !== '/api/download') return failure('找不到该地址。',404);
-    if (request.method !== 'POST') return failure('请从下载页面提交链接。',405);
     const origin = request.headers.get('origin');
     if (origin && origin !== url.origin || request.headers.get('sec-fetch-site') === 'cross-site') return failure('请在本站提交下载。',403);
-    if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') return failure('请求格式错误。',415);
+
+    // 手机端原生下载前的轻量预检：只解析元数据，提前暴露平台错误并拿到标题。
+    if (url.pathname === '/api/resolve') {
+      if (request.method !== 'POST') return failure('请从下载页面提交链接。',405);
+      if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') return failure('请求格式错误。',415);
+      try {
+        if (!(await allowedRate(env, request))) return failure('操作频繁，请稍等一分钟再试。',429);
+        const input = JSON.parse(await readText(request,16384));
+        const ref = parseShare(input?.text);
+        if (!ref) return failure('请粘贴抖音、B站或快手的视频分享链接。',400);
+        const quality = input.quality ?? '720p';
+        if (!qualities.includes(quality)) return failure('画质或下载位置无效。',400);
+        const video = await resolve(ref,quality,AbortSignal.timeout(19000),env);
+        return Response.json({site:ref.site, title:video.title, author:video.author, quality:video.quality}, {headers:noCache});
+      } catch (error) {
+        return handleError(error);
+      }
+    }
+
+    if (url.pathname !== '/api/download') return failure('找不到该地址。',404);
+    if (request.method !== 'GET' && request.method !== 'POST') return failure('请从下载页面提交链接。',405);
+    const native = request.method === 'GET';
+    if (!native && request.headers.get('content-type')?.split(';')[0] !== 'application/json') return failure('请求格式错误。',415);
     try {
-      const ip = request.headers.get('cf-connecting-ip') || 'local';
-      if (!(await env.DOWNLOAD_LIMIT.limit({key:ip})).success) return failure('操作频繁，请稍等一分钟再试。',429);
-      const input = JSON.parse(await readText(request,16384));
+      if (!(await allowedRate(env, request))) return failure('操作频繁，请稍等一分钟再试。',429);
+      const input = native
+        ? {text:url.searchParams.get('text') || '', quality:url.searchParams.get('quality') || '720p', offset:Number(url.searchParams.get('offset') || 0)}
+        : JSON.parse(await readText(request,16384));
       const ref = parseShare(input?.text);
       if (!ref) return failure('请粘贴抖音、B站或快手的视频分享链接。',400);
       const {quality = '720p', offset = 0} = input;
       const limitMB = maxFileMB(env);
-      if (!['720p','1080p','original'].includes(quality) || !Number.isSafeInteger(offset) || offset < 0 || offset >= limitMB * 1024 * 1024) return failure('画质或下载位置无效。',400);
+      if (!qualities.includes(quality) || !Number.isSafeInteger(offset) || offset < 0 || offset >= limitMB * 1024 * 1024) return failure('画质或下载位置无效。',400);
       const video = await resolve(ref,quality,AbortSignal.timeout(19000),env);
       const controller = new AbortController();
       const deadline = setTimeout(()=>controller.abort(),15000);
@@ -65,19 +99,19 @@ export default {
       } finally { clearTimeout(deadline); }
       try {
         const info = describe(stream,video,ref.site,offset,limitMB);
-        return new Response(stream.body,{headers:{...noCache,
+        const headers = {...noCache,
           'Content-Type':'video/mp4', 'X-Video':encodeURIComponent(JSON.stringify(info)),
           'Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(fileName(info)).replace(/'/g,'%27')}`
-        }});
+        };
+        // 浏览器原生下载需要 Content-Length 才能显示百分比进度
+        if (native) headers['Content-Length'] = String(info.size - offset);
+        return new Response(stream.body,{headers});
       } catch (error) {
         await stream.body?.cancel();
         throw error;
       }
     } catch (error) {
-      if (error instanceof DownloadError) return failure(error.message,error.status);
-      if (error instanceof SyntaxError) return failure('请求格式错误。',400);
-      if (['AbortError','TimeoutError'].includes(error.name)) return failure('连接平台超时，请稍后重试。',504);
-      return failure('暂时无法连接视频平台，请稍后重试。',502);
+      return handleError(error);
     }
   }
 };
