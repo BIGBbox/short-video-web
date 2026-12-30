@@ -43,14 +43,13 @@ function relayFor(site, env) {
   }
 }
 
-export async function upstream(value, site, kind, signal, range, env) {
+async function fetchUpstream(value, site, kind, signal, range, relay) {
   let url = safeURL(value, site, kind, sites[site].referer);
   const headers = {Referer:sites[site].referer, 'Accept-Encoding':'identity'};
   headers['User-Agent'] = site === 'B站' ? desktopUA : mobileUA;
   // 匿名设备标识，避免云机房出口未带 Cookie 时被 B 站接口风控（HTTP 412）。
   if (site === 'B站') headers.Cookie = `buvid3=${crypto.randomUUID()}infoc`;
   if (range) headers.Range = range;
-  const relay = relayFor(site, env);
   for (let i = 0; i < 6; i++) {
     const endpoint = new URL(relay ? relay.base.href : url.href);
     if (relay) endpoint.searchParams.set('url', url.href);
@@ -67,11 +66,28 @@ export async function upstream(value, site, kind, signal, range, env) {
     }
     if (r.status === 416) throw new DownloadError('当前视频不支持续传，请取消后重新下载。',409);
     if (relay && r.status === 401) throw new DownloadError('B站转发代理令牌无效，请检查 BILI_RELAY_TOKEN。',502);
-    if ([401,403,412,429,451].includes(r.status)) throw new DownloadError(`${site}${kind === 'media' ? '视频源' : '分享接口'}限制了本次访问或需要验证（${r.status}），请稍后再试。`,502);
+    if ([401,403,412,429,451].includes(r.status)) {
+      const blocked = new DownloadError(`${site}${kind === 'media' ? '视频源' : '分享接口'}限制了本次访问或需要验证（${r.status}），请稍后再试。`,502);
+      blocked.blocked = true;
+      throw blocked;
+    }
     if (r.status === 404 || r.status === 410) throw new DownloadError(unavailable);
     throw new DownloadError(`${site}暂时无法响应（${r.status}），请稍后重试。`,502);
   }
   throw new DownloadError('链接跳转次数过多，请粘贴作品详情页链接。');
+}
+
+export async function upstream(value, site, kind, signal, range, env) {
+  const relay = relayFor(site, env);
+  if (!relay) return fetchUpstream(value, site, kind, signal, range, null);
+  if (kind !== 'media') return fetchUpstream(value, site, kind, signal, range, relay);
+  // 视频 CDN 的 Cloudflare 出口未被风控，直连更快且不占转发带宽；被拦截时再回退到转发。
+  try {
+    return await fetchUpstream(value, site, kind, signal, range, null);
+  } catch (error) {
+    if (error?.blocked) return fetchUpstream(value, site, kind, signal, range, relay);
+    throw error;
+  }
 }
 
 export async function readText(response, limit) {

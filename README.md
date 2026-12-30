@@ -33,7 +33,11 @@ npm run deploy     # 首次前先执行 npx wrangler login
 
 ## B站转发代理（Cloudflare 线上需要）
 
-B站 WAF 会对 Cloudflare 等机房出口的请求统一返回 HTTP 412，因此 Worker 直连只能解析抖音和快手，B站会提示“B站分享接口限制了本次访问”。本机网络通常可以正常访问 B站，所以做法是在本机跑一个小转发服务并暴露成 HTTPS，让 Worker 把 B站请求交给它：
+B站 WAF 会对 Cloudflare 等机房出口的元数据接口（`api.bilibili.com`、`www.bilibili.com` 等）统一返回 HTTP 412，因此 Worker 直连只能解析抖音和快手，B站会提示“B站分享接口限制了本次访问”。
+
+但实测视频 CDN（`*.bilivideo.com`）可以从 Cloudflare 出口直接访问，所以转发只承接很小的 JSON 接口请求（作品信息、播放地址、短链），视频流仍由 Worker 直连 CDN；只有直连被拦截（403/412/429/451）时才会自动回退经转发。每次解析的转发流量只有几 KB，普通免费云函数额度即可长期承担。
+
+转发程序 `relay/relay.mjs` 可以跑在本机、云服务器或云函数的出口上，只要它能正常访问 B站接口：
 
 1. 生成一个至少 16 位的随机令牌，例如 `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`。
 2. 在本机启动转发服务（默认只监听 `127.0.0.1:8899`，可用 `PORT` / `HOST` 环境变量修改）：
@@ -54,7 +58,7 @@ B站 WAF 会对 Cloudflare 等机房出口的请求统一返回 HTTP 412，因�
    - `npx wrangler secret put BILI_RELAY_TOKEN` 写入同一个令牌；
    - `npm run deploy`。
 
-配置后 B站的作品信息、播放地址和视频流（含 Range 断点续传）都会经过该转发；下载速度受本机上传带宽限制。不配置 `BILI_RELAY` 时 Worker 直连 B站，行为与之前一致（线上会遇到 412）。
+配置后 B站的作品信息、播放地址和短链解析走该转发；视频流默认由 Cloudflare 直连 CDN，不占转发带宽，直连被拦时才回退到转发（此时下载速度受转发节点带宽限制）。不配置 `BILI_RELAY` 时 Worker 直连 B站，行为与之前一致（线上会遇到 412）。
 
 转发服务自身只接受带正确 `X-Relay-Token` 的 GET/HEAD 请求，且目标域名只能是 B站 API、短链和视频 CDN 域名，不转发 `Set-Cookie`。GitHub Pages / Actions 不能充当实时转发（静态托管、无入站 HTTP 服务）。
 
