@@ -88,7 +88,12 @@ async function history() {
     const title = document.createElement('strong');
     title.textContent = title.title = item.title;
     const detail = document.createElement('p');
-    detail.textContent = [item.author, item.quality, item.size ? bytes(item.size) : '', date.format(item.updated)].filter(Boolean).join(' · ');
+    detail.className = 'meta';
+    for (const value of [item.author, item.quality, item.size ? bytes(item.size) : '', date.format(item.updated)].filter(Boolean)) {
+      const span = document.createElement('span');
+      span.textContent = value;
+      detail.append(span);
+    }
     meta.append(title,detail);
     const again = document.createElement('button');
     again.type = 'button';
