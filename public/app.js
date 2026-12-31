@@ -387,14 +387,25 @@ byId('clear-dialog').onclose = async event => {
   }
 };
 
+const newTabId = () => typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
+
+function loadTabId() {
+  try {
+    let id = sessionStorage.getItem('download-tab-id');
+    if (!id) { id = newTabId(); sessionStorage.setItem('download-tab-id', id); }
+    return id;
+  } catch { return newTabId(); }
+}
+
 async function init() {
   const preference = loadPreference();
   if (['720p','1080p','original'].includes(preference)) quality.value = preference;
   if (!navigator.locks) throw new Error('需要安全的浏览环境');
+  let tabId = loadTabId();
   const hold = async () => {
     notice();
     byId('controls').disabled = false;
-    cache = await openCache();
+    cache = await openCache(tabId);
     task = await cache.pending();
     await history();
     if (task) {
@@ -405,11 +416,18 @@ async function init() {
     await new Promise(resolve=>window.addEventListener('pagehide',resolve,{once:true}));
   };
   byId('controls').disabled = true;
-  await navigator.locks.request('short-video-cache',{ifAvailable:true},async lock=>{
-    if (lock) return hold();
-    notice('下载器已在其他标签页打开，关闭该页面后将自动启用。');
-    await navigator.locks.request('short-video-cache',hold);
-  });
+  // 每个标签独立下载：锁按标签 ID 命名，标签间互不阻塞；仅用于识别“复制标签”带来的重复 ID，冲突时换新 ID。
+  for (;;) {
+    let acquired = false;
+    await navigator.locks.request('download-tab-' + tabId,{ifAvailable:true},async lock => {
+      if (!lock) return;
+      acquired = true;
+      await hold();
+    });
+    if (acquired) return;
+    tabId = newTabId();
+    try { sessionStorage.setItem('download-tab-id', tabId); } catch {}
+  }
 }
 fetch('/api/config').then(r=>r.ok?r.json():null).then(cfg=>{
   if (Number.isInteger(cfg?.maxFileMB)) { maxFileMB = cfg.maxFileMB; byId('max-file-mb').textContent = cfg.maxFileMB; }
