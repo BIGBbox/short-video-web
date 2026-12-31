@@ -41,15 +41,3 @@ test('a cache older than 24 hours expires on reopening', async t=>{
   const reopened=await openCache();
   assert.equal(await reopened.pending(),undefined);
 });
-
-test('remember stores direct-download records newest first and deduplicates by url',async()=>{
-  const db=await openCache();
-  await db.clearHistory();
-  await db.remember({url:'https://v.douyin.com/a/',site:'抖音',title:'一',author:'甲',quality:'720P',preference:'720p'});
-  await db.remember({url:'https://v.kuaishou.com/b/',site:'快手',title:'二',author:'乙',quality:'720P',preference:'720p'});
-  await db.remember({url:'https://v.douyin.com/a/',site:'抖音',title:'一改',author:'甲',quality:'720P',preference:'720p'});
-  const h=await db.history();
-  assert.deepEqual(h.map(x=>x.title),['一改','二']);
-  assert.equal(h[0].size,0);
-  await db.clearHistory();
-});

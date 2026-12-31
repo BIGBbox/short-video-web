@@ -10,7 +10,8 @@ const cancel = byId('cancel');
 const progress = byId('progress');
 const submit = byId('submit');
 const bytes = n => n < 1048576 ? `${(n/1024).toFixed(1)} KB` : `${(n/1048576).toFixed(1)} MB`;
-const nativeDownloadDevice = matchMedia('(pointer: coarse)').matches;
+const loadPreference = () => { try { return localStorage.getItem('video-quality'); } catch { return null; } };
+const savePreference = value => { try { localStorage.setItem('video-quality', value); } catch {} };
 const date = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
 let cache;
 let task;
@@ -233,48 +234,6 @@ async function download() {
   notice(message);
 }
 
-// 手机端浏览器原生下载（单一系统进度）。抖音、快手通过 Service Worker 直连国内 CDN 保存；B站或 SW 未就绪时回退中转。
-async function nativeDownload(ref) {
-  const preference = quality.value;
-  const direct = ref.site !== 'B站';
-  submit.disabled = true;
-  notice('正在解析视频信息…');
-  try {
-    const response = await fetch('/api/resolve', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:ref.url, quality:preference})});
-    const data = await response.json().catch(()=>null);
-    if (!response.ok || !data?.title) throw new Error(data?.error || `服务暂不可用（${response.status}）。`);
-    const name = fileName({author:data.author, title:data.title, id:data.id});
-    let href = '/api/download?' + new URLSearchParams({text:ref.url, quality:preference});
-    if (direct && data.directUrl) {
-      if (!navigator.serviceWorker?.controller && navigator.serviceWorker?.ready) {
-        await Promise.race([navigator.serviceWorker.ready.catch(()=>{}), new Promise(r=>setTimeout(r,1500))]);
-      }
-      if (navigator.serviceWorker?.controller) {
-        href = '/__save?' + new URLSearchParams({u:data.directUrl, n:name});
-      }
-    }
-    const anchor = document.createElement('a');
-    anchor.href = href;
-    anchor.download = name;
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-    source.value = '';
-    refreshLink();
-    if (cache) {
-      try {
-        await cache.remember({url:ref.url, site:ref.site, title:data.title, author:data.author, quality:data.quality, preference});
-        await history();
-      } catch {}
-    }
-    notice(`已开始下载「${Array.from(data.title).slice(0,24).join('')}」${href.startsWith('/__save') ? '（直连）' : ''}，请在浏览器下载列表中查看进度。`, true);
-  } catch (error) {
-    notice(error.message || '暂时无法解析该链接，请稍后重试。');
-  } finally {
-    submit.disabled = false;
-  }
-}
-
 form.onsubmit = event => {
   event.preventDefault();
   if (state !== 'idle' || !cache) return;
@@ -284,7 +243,6 @@ form.onsubmit = event => {
     source.focus();
     return notice('请粘贴有效的抖音、B站或快手视频分享链接。');
   }
-  if (nativeDownloadDevice) return nativeDownload(ref);
   task = {...ref,bytes:0,preference:quality.value};
   source.value = ref.url;
   refreshLink();
@@ -331,9 +289,9 @@ byId('paste').onclick = async () => {
   // 手机等触屏设备粘贴后不再聚焦输入框，避免弹出键盘和系统“粘贴”浮层；桌面端保留聚焦方便直接回车
   if (matchMedia('(pointer: fine)').matches) source.focus();
 };
-form.onchange = event => {
-  if (event.target.name === 'quality') localStorage.setItem('video-quality',quality.value);
-};
+for (const input of form.querySelectorAll('input[name=quality]')) {
+  input.addEventListener('change', () => savePreference(quality.value));
+}
 byId('guide').onclick = () => byId('help-dialog').showModal();
 byId('close-help').onclick = () => byId('help-dialog').close();
 byId('clear-log').onclick = () => {
@@ -348,7 +306,7 @@ byId('clear-dialog').onclose = async event => {
 };
 
 async function init() {
-  const preference = localStorage.getItem('video-quality');
+  const preference = loadPreference();
   if (['720p','1080p','original'].includes(preference)) quality.value = preference;
   if (!navigator.locks) throw new Error('需要安全的浏览环境');
   const hold = async () => {
@@ -374,6 +332,7 @@ async function init() {
 fetch('/api/config').then(r=>r.ok?r.json():null).then(cfg=>{
   if (Number.isInteger(cfg?.maxFileMB)) { maxFileMB = cfg.maxFileMB; byId('max-file-mb').textContent = cfg.maxFileMB; }
 }).catch(()=>{});
-if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+// 清理旧版本注册过的 Service Worker（现已统一使用页面内进度 + 浏览器保存）
+if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations?.().then(list => list.forEach(reg => reg.unregister())).catch(()=>{});
 window.addEventListener('pageshow',event=>{ if (event.persisted) location.reload(); });
 init().catch(()=>notice('浏览器无法使用本地缓存，请允许此网站存储数据后刷新。'));

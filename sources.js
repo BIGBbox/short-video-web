@@ -157,7 +157,7 @@ async function douyin(id, quality, signal, env) {
   let label = '分享页画质';
   if (url.hostname === 'aweme.snssdk.com' && url.searchParams.has('ratio')) {
     url.searchParams.set('ratio', quality === 'original' ? 'default' : quality);
-    label = quality === 'original' ? '原画优先' : quality.toUpperCase() + ' 优先';
+    label = quality === 'original' ? '原画' : quality.toUpperCase();
   }
   let fallbackUrl;
   // playwm 是带水印流；同参数的 play 为无水印流（桌面版 v1.3.0 的做法），失败时回退到原流。
