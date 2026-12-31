@@ -31,6 +31,11 @@ function safeURL(value, site, kind, base) {
   return url;
 }
 
+// 解析后的媒体地址必须是该平台的允许域名；相对协议地址按平台 Referer 补全为 https。
+export function mediaURL(value, site) {
+  return safeURL(value, site, 'media', sites[site].referer).href;
+}
+
 // BILI_RELAY 可选：配置后 B 站请求经外部转发（如家庭宽带上的 relay/relay.mjs + cloudflared 隧道）。
 function relayFor(site, env) {
   if (site !== 'B站' || !env?.BILI_RELAY) return null;

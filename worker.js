@@ -1,5 +1,5 @@
 import {parseShare, fileName} from './public/share.js';
-import {DownloadError, readText, resolve, upstream} from './sources.js';
+import {DownloadError, mediaURL, readText, resolve, upstream} from './sources.js';
 
 const defaultMaxFileMB = 512;
 const maxAllowedFileMB = 4096;
@@ -66,7 +66,18 @@ export default {
         const quality = input.quality ?? '720p';
         if (!qualities.includes(quality)) return failure('画质或下载位置无效。',400);
         const video = await resolve(ref,quality,AbortSignal.timeout(19000),env);
-        return Response.json({site:ref.site, title:video.title, author:video.author, quality:video.quality}, {headers:noCache});
+        const result = {site:ref.site, title:video.title, author:video.author, quality:video.quality, id:video.id};
+        if (ref.site === '抖音') {
+          // 浏览器直连抖音 play 会因中间 302 缺少 CORS 头失败，先在服务端跟随跳转拿到最终 CDN 地址
+          try {
+            const probe = await upstream(video.url, ref.site, 'media', AbortSignal.timeout(12000), 'bytes=0-0', env);
+            result.directUrl = mediaURL(probe.url, ref.site);
+            await probe.body?.cancel();
+          } catch {}
+        } else if (ref.site !== 'B站') {
+          result.directUrl = mediaURL(video.url, ref.site);
+        }
+        return Response.json(result, {headers:noCache});
       } catch (error) {
         return handleError(error);
       }

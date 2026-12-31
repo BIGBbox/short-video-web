@@ -16,6 +16,7 @@ let cache;
 let task;
 let controller;
 let state = 'idle';
+let maxFileMB = 512;
 
 function notice(message = '', success = false) {
   const el = byId('notice');
@@ -84,7 +85,7 @@ async function history() {
     const title = document.createElement('strong');
     title.textContent = title.title = item.title;
     const detail = document.createElement('p');
-    detail.textContent = `${item.author} · ${item.quality} · ${bytes(item.size)} · ${date.format(item.updated)}`;
+    detail.textContent = [item.author, item.quality, item.size ? bytes(item.size) : '', date.format(item.updated)].filter(Boolean).join(' · ');
     meta.append(title,detail);
     const again = document.createElement('button');
     again.type = 'button';
@@ -102,17 +103,57 @@ async function history() {
   }
 }
 
+// 电脑端抖音/快手：浏览器跨域直连国内 CDN（CDN 允许 CORS 与 Range），视频数据不经过 Cloudflare。
+async function openDirect(signal) {
+  if (!task.directUrl) {
+    const pre = await fetch('/api/resolve', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:task.url, quality:task.preference}), signal});
+    const data = await pre.json().catch(()=>null);
+    if (!pre.ok || !data?.title) throw Object.assign(new Error(data?.error || `服务暂不可用（${pre.status}）。`), {fatal:true});
+    if (!data.directUrl) throw new Error('该平台暂不支持直连');
+    Object.assign(task, {title:data.title, author:data.author, quality:data.quality, id:data.id, directUrl:data.directUrl});
+  }
+  const offset = task.bytes;
+  const response = await fetch(task.directUrl, {headers:{Range:`bytes=${offset}-`}, credentials:'omit', referrerPolicy:'no-referrer', signal});
+  if (!response.ok) throw new Error('直连响应异常');
+  const cr = response.headers.get('content-range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
+  let size;
+  if (cr) {
+    if (Number(cr[1]) !== offset || Number(cr[2]) !== Number(cr[3]) - 1) throw new Error('直连响应范围异常');
+    size = Number(cr[3]);
+  } else {
+    if (offset && response.status !== 206) throw new Error('视频源不支持续传');
+    const len = Number(response.headers.get('content-length'));
+    if (!Number.isSafeInteger(len) || len <= 0) throw new Error('直连响应缺少文件大小');
+    size = offset + len;
+  }
+  if (!Number.isSafeInteger(size) || size <= offset) throw new Error('直连响应缺少文件大小');
+  if (size > maxFileMB * 1024 * 1024) throw Object.assign(new Error(`单次最多下载 ${maxFileMB} MB，请选择较低画质。`), {fatal:true});
+  const info = {site:task.site, id:task.id, title:task.title, author:task.author, quality:task.quality, size, start:offset,
+    version:[task.site, task.id, task.quality, size].join(':')};
+  return {response, info};
+}
+
 async function receive() {
   const signal = controller.signal;
-  const response = await fetch('/api/download', {
-    method:'POST', headers:{'Content-Type':'application/json'}, signal,
-    body:JSON.stringify({text:task.url, quality:task.preference, offset:task.bytes})
-  });
-  if (!response.ok) {
-    const body = await response.json().catch(()=>null);
-    throw new Error(body?.error || `下载服务暂不可用（${response.status}）。`);
+  let response, info;
+  if (task.site !== 'B站') {
+    try {
+      ({response, info} = await openDirect(signal));
+    } catch (error) {
+      if (signal.aborted || error.fatal) throw error;
+    }
   }
-  const info = JSON.parse(decodeURIComponent(response.headers.get('X-Video')));
+  if (!response) {
+    response = await fetch('/api/download', {
+      method:'POST', headers:{'Content-Type':'application/json'}, signal,
+      body:JSON.stringify({text:task.url, quality:task.preference, offset:task.bytes})
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(()=>null);
+      throw new Error(body?.error || `下载服务暂不可用（${response.status}）。`);
+    }
+    info = JSON.parse(decodeURIComponent(response.headers.get('X-Video')));
+  }
   validatePart(task,info);
   Object.assign(task,info);
   render('receiving');
@@ -192,23 +233,41 @@ async function download() {
   notice(message);
 }
 
-// 手机端：交给浏览器原生下载（系统下载列表里只有一个进度条），避免页面进度跑完后又弹出保存界面。
+// 手机端浏览器原生下载（单一系统进度）。抖音、快手通过 Service Worker 直连国内 CDN 保存；B站或 SW 未就绪时回退中转。
 async function nativeDownload(ref) {
+  const preference = quality.value;
+  const direct = ref.site !== 'B站';
   submit.disabled = true;
   notice('正在解析视频信息…');
   try {
-    const response = await fetch('/api/resolve', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:ref.url, quality:quality.value})});
+    const response = await fetch('/api/resolve', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:ref.url, quality:preference})});
     const data = await response.json().catch(()=>null);
     if (!response.ok || !data?.title) throw new Error(data?.error || `服务暂不可用（${response.status}）。`);
+    const name = fileName({author:data.author, title:data.title, id:data.id});
+    let href = '/api/download?' + new URLSearchParams({text:ref.url, quality:preference});
+    if (direct && data.directUrl) {
+      if (!navigator.serviceWorker?.controller && navigator.serviceWorker?.ready) {
+        await Promise.race([navigator.serviceWorker.ready.catch(()=>{}), new Promise(r=>setTimeout(r,1500))]);
+      }
+      if (navigator.serviceWorker?.controller) {
+        href = '/__save?' + new URLSearchParams({u:data.directUrl, n:name});
+      }
+    }
     const anchor = document.createElement('a');
-    anchor.href = '/api/download?' + new URLSearchParams({text:ref.url, quality:quality.value});
-    anchor.download = '';
+    anchor.href = href;
+    anchor.download = name;
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
     source.value = '';
     refreshLink();
-    notice(`已开始下载「${Array.from(data.title).slice(0,24).join('')}」，请在通知栏或下载列表中查看进度。`, true);
+    if (cache) {
+      try {
+        await cache.remember({url:ref.url, site:ref.site, title:data.title, author:data.author, quality:data.quality, preference});
+        await history();
+      } catch {}
+    }
+    notice(`已开始下载「${Array.from(data.title).slice(0,24).join('')}」${href.startsWith('/__save') ? '（直连）' : ''}，请在浏览器下载列表中查看进度。`, true);
   } catch (error) {
     notice(error.message || '暂时无法解析该链接，请稍后重试。');
   } finally {
@@ -313,7 +372,8 @@ async function init() {
   });
 }
 fetch('/api/config').then(r=>r.ok?r.json():null).then(cfg=>{
-  if (Number.isInteger(cfg?.maxFileMB)) byId('max-file-mb').textContent = cfg.maxFileMB;
+  if (Number.isInteger(cfg?.maxFileMB)) { maxFileMB = cfg.maxFileMB; byId('max-file-mb').textContent = cfg.maxFileMB; }
 }).catch(()=>{});
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(()=>{});
 window.addEventListener('pageshow',event=>{ if (event.persisted) location.reload(); });
 init().catch(()=>notice('浏览器无法使用本地缓存，请允许此网站存储数据后刷新。'));

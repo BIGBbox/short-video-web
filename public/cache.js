@@ -53,7 +53,12 @@ export async function openCache() {
       parts.clear();
     });
   }
+  async function remember(record) {
+    const records = (await history()).filter(x => x.url !== record.url);
+    records.unshift({...record, size:record.size || 0, updated:Date.now()});
+    await write(metadata => metadata.put(records.slice(0,20),'history'));
+  }
   const task = await pending();
   if (task && Date.now() - task.updated > 86400000) await discard();
-  return {pending,history,discard,append,video,finish,clearHistory:()=>write(metadata=>metadata.delete('history'))};
+  return {pending,history,remember,discard,append,video,finish,clearHistory:()=>write(metadata=>metadata.delete('history'))};
 }

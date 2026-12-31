@@ -288,10 +288,67 @@ test('resolves link metadata for mobile preflight without opening the media stre
   const resolveReq = body => new Request('https://example.org/api/resolve', {method:'POST', headers:{'content-type':'application/json','origin':'https://example.org'}, body:JSON.stringify(body)});
   const r = await worker.fetch(resolveReq({text:'BV1qo2LzGE4X', quality:'720p'}), granted);
   assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), {site:'B站', title:'T', author:'A', quality:'720P'});
+  assert.deepEqual(await r.json(), {site:'B站', title:'T', author:'A', quality:'720P', id:'BV1qo2LzGE4X'});
   assert.equal(net.mock.callCount(), 2);
   assert.equal((await worker.fetch(resolveReq({text:'nope'}), granted)).status, 400);
   assert.equal((await worker.fetch(resolveReq({text:'BV1qo2LzGE4X', quality:'4k'}), granted)).status, 400);
   const cross = await worker.fetch(new Request('https://example.org/api/resolve', {method:'POST', headers:{'content-type':'application/json','origin':'https://other.org'}, body:'{}'}), granted);
   assert.equal(cross.status, 403);
+});
+
+test('resolve returns the Kuaishou CDN direct url and rejects foreign hosts', async t => {
+  const kuaishouPage = url => new Response(`<script>window.INIT_STATE = ${JSON.stringify({data:JSON.stringify({photoId:'5212635276333585882',photoType:'VIDEO',caption:'标题',userName:'作者',mainMvUrls:[{url}]})})};</script>`);
+  const net = t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).hostname === 'v.m.chenzhongtech.com') return kuaishouPage('//txmov2.a.kwimgs.com/file.mp4');
+    throw Error('unexpected ' + url);
+  });
+  const req = text => new Request('https://example.org/api/resolve', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({text, quality:'720p'})});
+  const k = await worker.fetch(req('https://www.kuaishou.com/short-video/3xb2p974yf35c2k'), granted);
+  assert.equal(k.status, 200);
+  const body = await k.json();
+  assert.equal(body.site, '快手');
+  assert.equal(body.id, '3xb2p974yf35c2k');
+  assert.equal(body.directUrl, 'https://txmov2.a.kwimgs.com/file.mp4');
+  assert.equal(net.mock.callCount(), 1);
+
+  net.mock.mockImplementation(async () => kuaishouPage('https://evil.example/x.mp4'));
+  const bad = await worker.fetch(req('https://www.kuaishou.com/short-video/3xb2p974yf35c2k'), granted);
+  assert.equal(bad.status, 422);
+  assert.match((await bad.json()).error, /不支持的地址/);
+});
+
+test('resolve follows Douyin play redirects and exposes the final CDN direct url', async t => {
+  const net = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const u = new URL(url);
+    if (u.hostname === 'www.iesdouyin.com') return dyPage({desc:'标题',author:{nickname:'作者'},video:{play_addr:{url_list:['https://aweme.snssdk.com/aweme/v1/playwm/?video_id=ab&ratio=720p']}}});
+    if (u.hostname === 'aweme.snssdk.com') {
+      assert.equal(u.pathname, '/aweme/v1/play/');
+      return redirect('https://v95-hzyy-thr-daily-colda.douyinvod.com/abc/video.mp4');
+    }
+    assert.equal(u.hostname, 'v95-hzyy-thr-daily-colda.douyinvod.com');
+    assert.equal(new Headers(options.headers).get('range'), 'bytes=0-0');
+    const r = mp4(0);
+    Object.defineProperty(r, 'url', {value: u.href});
+    return r;
+  });
+  const r = await worker.fetch(new Request('https://example.org/api/resolve', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({text:dyID, quality:'720p'})}), granted);
+  assert.equal(r.status, 200);
+  const body = await r.json();
+  assert.equal(body.site, '抖音');
+  assert.equal(body.directUrl, 'https://v95-hzyy-thr-daily-colda.douyinvod.com/abc/video.mp4');
+  assert.equal(net.mock.callCount(), 3);
+});
+
+test('resolve still succeeds without directUrl when the Douyin CDN probe fails', async t => {
+  t.mock.method(globalThis, 'fetch', async url => {
+    const u = new URL(url);
+    if (u.hostname === 'www.iesdouyin.com') return dyPage({desc:'标题',author:{nickname:'作者'},video:{play_addr:{url_list:['https://aweme.snssdk.com/aweme/v1/playwm/?video_id=ab&ratio=720p']}}});
+    if (u.hostname === 'aweme.snssdk.com') return redirect('https://v95-hzyy-thr-daily-colda.douyinvod.com/abc/video.mp4');
+    return new Response('blocked', {status: 403});
+  });
+  const r = await worker.fetch(new Request('https://example.org/api/resolve', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({text:dyID, quality:'720p'})}), granted);
+  assert.equal(r.status, 200);
+  const body = await r.json();
+  assert.equal(body.site, '抖音');
+  assert.equal(body.directUrl, undefined);
 });
