@@ -115,3 +115,6 @@ dialog p{color:var(--muted);font-size:14px;line-height:1.8;margin-top:8px}
 }
 @media(max-width:390px){#paste svg{display:none}.platforms{gap:8px}.platforms span{gap:3px}#source::placeholder{font-size:13px}.quality-title{gap:2px}#hint{font-size:11px}}
 @media(max-width:345px){.platforms .logo{display:none}.platforms{gap:12px}.bar{padding:0 12px}#paste{padding:0 6px}#form{padding:18px 12px}}
+
+.save-name{display:block;margin-top:4px;color:var(--ink);font-weight:600;overflow-wrap:anywhere}
+.save-hint{margin-top:10px;color:#a73524!important}

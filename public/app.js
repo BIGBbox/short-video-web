@@ -200,42 +200,57 @@ function canShareVideo(blob, name) {
   try { return navigator.canShare({files:[new File([blob], name, {type:'video/mp4'})]}); } catch { return false; }
 }
 
-// iOS 无法由网页静默写入相册，只能通过系统分享面板里的“存储视频”保存。
-async function sharePending() {
-  if (!pendingSave) return;
-  const file = new File([pendingSave.blob], pendingSave.name, {type:'video/mp4'});
-  try {
-    await navigator.share({files:[file]});
-  } catch (error) {
-    if (error?.name === 'AbortError') notice('已取消保存，可点击“保存到相册”重试。');
-    else notice('下载完成，点击“保存到相册”在系统弹窗中选择“存储视频”。', true);
-    return;
-  }
-  pendingSave = null;
-  byId('save-actions').hidden = true;
-  notice('已打开系统保存界面，选择“存储视频”即可保存到相册。', true);
+// iOS Safari 保存到相册只能经系统保存面板（网页无法静默写入相册，share 也需要用户手势）。
+function openSaveDialog(hint = '') {
+  byId('save-dialog-name').textContent = pendingSave?.name || '';
+  const tip = byId('save-dialog-hint');
+  tip.textContent = hint;
+  tip.hidden = !hint;
+  const dialog = byId('save-dialog');
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeSaveDialog(keepPending = false) {
+  const dialog = byId('save-dialog');
+  if (dialog.open) dialog.close();
+  if (!keepPending) pendingSave = null;
+}
+
+async function finishAfterSave(message = '', keepPending = false) {
+  await cache.finish();
+  task = null;
+  source.value = '';
+  refreshLink();
+  render('idle');
+  if (!keepPending) pendingSave = null;
+  await history();
+  if (message) notice(message, true);
 }
 
 async function save() {
   render('saving');
   const blob = await cache.video();
   const name = fileName(task);
-  const useShare = canShareVideo(blob, name);
-  if (!useShare) saveAsFile(blob, name);
-  await cache.finish();
-  task = null;
-  source.value = '';
-  refreshLink();
-  render('idle');
-  await history();
-  if (useShare) {
+  if (canShareVideo(blob, name)) {
     pendingSave = {blob, name};
-    byId('save-actions').hidden = false;
-    notice('下载完成，正在打开系统保存界面…', true);
-    sharePending().catch(()=>{});
-  } else {
-    notice('视频已交给浏览器保存，请查看浏览器的下载记录。',true);
+    // 进度条刚走完立刻调起系统保存面板，尽量落在本次点击的手势有效期内，直接弹出无需再点
+    try {
+      await navigator.share({files:[new File([blob], name, {type:'video/mp4'})]});
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        await finishAfterSave('已取消保存，可重新下载。');
+        return;
+      }
+      // 系统判断手势已过期：自动弹出保存弹窗，点一次即可打开系统面板
+      await finishAfterSave('', true);
+      openSaveDialog('系统需要一次点击确认，点击“打开系统保存面板”后选择「存储视频」。');
+      return;
+    }
+    await finishAfterSave('已打开系统保存界面，选择「存储视频」即可保存到相册。');
+    return;
   }
+  saveAsFile(blob, name);
+  await finishAfterSave('视频已交给浏览器保存，请查看浏览器的下载记录。');
 }
 
 async function discard() {
@@ -279,21 +294,41 @@ form.onsubmit = event => {
     source.focus();
     return notice('请粘贴有效的抖音、B站或快手视频分享链接。');
   }
-  pendingSave = null;
-  byId('save-actions').hidden = true;
+  closeSaveDialog();
   task = {...ref,bytes:0,preference:quality.value};
   source.value = ref.url;
   refreshLink();
   download();
 };
 
-byId('save-photos').onclick = () => { sharePending(); };
-byId('save-files').onclick = () => {
-  if (!pendingSave) return;
-  saveAsFile(pendingSave.blob, pendingSave.name);
-  pendingSave = null;
-  byId('save-actions').hidden = true;
+byId('save-share-btn').onclick = async () => {
+  if (!pendingSave) return closeSaveDialog();
+  byId('save-dialog-hint').hidden = true;
+  try {
+    await navigator.share({files:[new File([pendingSave.blob], pendingSave.name, {type:'video/mp4'})]});
+  } catch (error) {
+    if (error?.name !== 'AbortError') {
+      const tip = byId('save-dialog-hint');
+      tip.textContent = '无法打开系统保存面板，请点击“下载到文件”保存。';
+      tip.hidden = false;
+    }
+    return;
+  }
+  closeSaveDialog();
+  notice('已打开系统保存界面，选择「存储视频」即可保存到相册。', true);
+};
+byId('save-file-btn').onclick = () => {
+  if (pendingSave) saveAsFile(pendingSave.blob, pendingSave.name);
+  closeSaveDialog();
   notice('已开始下载到文件，请查看浏览器的下载记录。', true);
+};
+byId('close-save').onclick = () => {
+  closeSaveDialog();
+  notice('已取消保存，可重新下载。');
+};
+byId('save-dialog').oncancel = () => {
+  pendingSave = null;
+  notice('已取消保存，可重新下载。');
 };
 
 pause.onclick = () => {
