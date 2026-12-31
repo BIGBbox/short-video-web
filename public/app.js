@@ -18,6 +18,8 @@ let task;
 let controller;
 let state = 'idle';
 let maxFileMB = 512;
+let pendingSave = null;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 function notice(message = '', success = false) {
   const el = byId('notice');
@@ -183,23 +185,57 @@ async function receive() {
   if (received !== task.size && !signal.aborted) throw new Error('网络中断，已保留下载进度。');
 }
 
-async function save() {
-  render('saving');
-  const blob = await cache.video();
+function saveAsFile(blob, name) {
   const anchor = document.createElement('a');
   anchor.href = URL.createObjectURL(blob);
-  anchor.download = fileName(task);
+  anchor.download = name;
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
   setTimeout(()=>URL.revokeObjectURL(anchor.href),60000);
+}
+
+function canShareVideo(blob, name) {
+  if (!isIOS || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return false;
+  try { return navigator.canShare({files:[new File([blob], name, {type:'video/mp4'})]}); } catch { return false; }
+}
+
+// iOS 无法由网页静默写入相册，只能通过系统分享面板里的“存储视频”保存。
+async function sharePending() {
+  if (!pendingSave) return;
+  const file = new File([pendingSave.blob], pendingSave.name, {type:'video/mp4'});
+  try {
+    await navigator.share({files:[file]});
+  } catch (error) {
+    if (error?.name === 'AbortError') notice('已取消保存，可点击“保存到相册”重试。');
+    else notice('下载完成，点击“保存到相册”在系统弹窗中选择“存储视频”。', true);
+    return;
+  }
+  pendingSave = null;
+  byId('save-actions').hidden = true;
+  notice('已打开系统保存界面，选择“存储视频”即可保存到相册。', true);
+}
+
+async function save() {
+  render('saving');
+  const blob = await cache.video();
+  const name = fileName(task);
+  const useShare = canShareVideo(blob, name);
+  if (!useShare) saveAsFile(blob, name);
   await cache.finish();
   task = null;
   source.value = '';
   refreshLink();
   render('idle');
-  notice('视频已交给浏览器保存，请查看浏览器的下载记录。',true);
   await history();
+  if (useShare) {
+    pendingSave = {blob, name};
+    byId('save-actions').hidden = false;
+    notice('下载完成，正在打开系统保存界面…', true);
+    sharePending().catch(()=>{});
+  } else {
+    notice('视频已交给浏览器保存，请查看浏览器的下载记录。',true);
+  }
 }
 
 async function discard() {
@@ -243,10 +279,21 @@ form.onsubmit = event => {
     source.focus();
     return notice('请粘贴有效的抖音、B站或快手视频分享链接。');
   }
+  pendingSave = null;
+  byId('save-actions').hidden = true;
   task = {...ref,bytes:0,preference:quality.value};
   source.value = ref.url;
   refreshLink();
   download();
+};
+
+byId('save-photos').onclick = () => { sharePending(); };
+byId('save-files').onclick = () => {
+  if (!pendingSave) return;
+  saveAsFile(pendingSave.blob, pendingSave.name);
+  pendingSave = null;
+  byId('save-actions').hidden = true;
+  notice('已开始下载到文件，请查看浏览器的下载记录。', true);
 };
 
 pause.onclick = () => {
