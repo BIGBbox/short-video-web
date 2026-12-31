@@ -1,6 +1,6 @@
 # video-downloader
 
-线上地址：https://vd.dins.uk （旧域名 `short-video-download.dins.uk` 301 跳转至新域名）
+线上地址：https://vd.dins.uk
 
 将抖音、B站、快手的公开视频分享链接解析并下载为 MP4。前端是零构建的静态页面，后端是单个 Cloudflare Worker，文件不落盘、不在服务器保存。
 
