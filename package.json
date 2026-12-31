@@ -1,5 +1,5 @@
 {
-  "name": "short-video-web",
+  "name": "video-downloader",
   "private": true,
   "type": "module",
   "scripts": {

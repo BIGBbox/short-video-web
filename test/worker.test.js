@@ -339,6 +339,12 @@ test('resolve follows Douyin play redirects and exposes the final CDN direct url
   assert.equal(net.mock.callCount(), 3);
 });
 
+test('redirects the legacy domain to the new domain with 301', async () => {
+  const r = await worker.fetch(new Request('https://short-video-download.dins.uk/path?a=1'), granted);
+  assert.equal(r.status, 301);
+  assert.equal(r.headers.get('location'), 'https://vd.dins.uk/path?a=1');
+});
+
 test('resolve still succeeds without directUrl when the Douyin CDN probe fails', async t => {
   t.mock.method(globalThis, 'fetch', async url => {
     const u = new URL(url);

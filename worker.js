@@ -47,6 +47,10 @@ function describe(response, video, site, offset, limitMB) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.hostname === 'short-video-download.dins.uk') {
+      url.hostname = 'vd.dins.uk';
+      return Response.redirect(url.href, 301);
+    }
     if (url.pathname === '/api/config') {
       if (request.method !== 'GET' && request.method !== 'HEAD') return failure('请求方法不支持。',405);
       return Response.json({maxFileMB:maxFileMB(env)}, {headers:noCache});

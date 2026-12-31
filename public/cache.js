@@ -4,7 +4,7 @@ const result = request => new Promise((resolve,reject) => {
 });
 
 export async function openCache() {
-  const request = indexedDB.open('short-video-web', 1);
+  const request = indexedDB.open('video-downloader', 1);
   request.onupgradeneeded = () => {
     request.result.createObjectStore('metadata');
     request.result.createObjectStore('parts');
